@@ -48,6 +48,7 @@ EMR_SCALING_CONFIG = {
     "task_market": (_raw_scaling.get("task_market") or "SPOT").strip(),
     "task_ebs_size_in_gb": int(_raw_scaling.get("task_ebs_size_in_gb", 0)),
     "task_ebs_volume_type": (_raw_scaling.get("task_ebs_volume_type") or "gp3").strip(),
+    "pipelines_config_file": (_raw_scaling.get("pipelines_config_file") or "").strip() or "la-pipelines-emr-scalable.yaml",
 }
 PREINGESTION_EBS_SIZE_IN_GB = int(Variable.get("preingestion_ebs_size_in_gb"))
 EC2_SUBNET_ID = Variable.get("ec2_subnet_id")
@@ -119,12 +120,13 @@ KEEP_EMR_ALIVE = Variable.get("keep_emr_alive_after_finish", "false").lower() in
 EMR_JAVA_HOME = Variable.get("emr_java_home", "")
 
 
-def get_bootstrap_actions(bootstrap_script):
+def get_bootstrap_actions(bootstrap_script, pipelines_config_file: str | None = None):
     """
     Generates a list of bootstrap actions for initializing an EMR cluster.
 
     Args:
         bootstrap_script (str): The name of the bootstrap script to be executed, located in the S3 bucket.
+        pipelines_config_file (str | None): Optional pipelines YAML filename in S3 passed as $2 to the script.
 
     Returns:
         list: A list of dictionaries representing bootstrap actions, including the specified script and additional configuration from `get_bootstrap_config()`.
@@ -132,11 +134,12 @@ def get_bootstrap_actions(bootstrap_script):
     Note:
         This function relies on the global variable `S3_BUCKET` and the function `get_bootstrap_config()`.
     """
+    args = [f"{S3_BUCKET}", pipelines_config_file] if pipelines_config_file else [f"{S3_BUCKET}"]
     return [
         {
             "Name": "Bootstrap actions for datasets",
             "ScriptBootstrapAction": {
-                "Args": [f"{S3_BUCKET}"],
+                "Args": args,
                 "Path": f"s3://{S3_BUCKET}/airflow/dags/sh/{bootstrap_script}",
             },
         },

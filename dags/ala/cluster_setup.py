@@ -562,7 +562,6 @@ def get_large_cluster(
     Returns:
         dict: Dictionary representation of the PipelinesMultiEMRConfig for the large cluster.
     """
-    bootstrap_actions = ala_config.get_bootstrap_actions(bootstrap_actions_script)
     use_scalable = is_scalable_cluster_enabled(
         scalable=scalable,
         dag_run_conf=dag_run_conf,
@@ -570,6 +569,7 @@ def get_large_cluster(
     )
 
     if not use_scalable:
+        bootstrap_actions = ala_config.get_bootstrap_actions(bootstrap_actions_script)
         return obj_as_dict(
             PipelinesMultiEMRConfig(
                 dag_id=dag_id,
@@ -584,6 +584,10 @@ def get_large_cluster(
         )
 
     scaling = ala_config.EMR_SCALING_CONFIG
+    bootstrap_actions = ala_config.get_bootstrap_actions(
+        bootstrap_actions_script,
+        pipelines_config_file=scaling["pipelines_config_file"],
+    )
     managed_scaling_policy = {
         "ComputeLimits": {
             "UnitType": "Instances",
