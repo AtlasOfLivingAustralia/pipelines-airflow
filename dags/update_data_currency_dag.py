@@ -112,7 +112,7 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
             reference_timestamp = datetime.fromisoformat(solr_reference_date).replace(tzinfo=ZoneInfo(timezone))
 
         # log.info(f"Getting all dwca-import files from s3://{s3_bucket}/{s3_folder}")
-        updates = ala_helper.get_drs_dwca_timestamps(s3_bucket, filter_uid_list, reference_timestamp)
+        updates = ala_helper.get_drs_dwca_timestamps(s3_bucket, filter_uid_list, reference_timestamp, ZoneInfo(timezone))
 
         info_message = f"There are {len(updates)} data resources to update"
         if filter_uid_list:

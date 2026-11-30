@@ -5,8 +5,7 @@ import os
 import re
 import time
 import zipfile
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta, tzinfo
 from enum import StrEnum
 
 import boto3
@@ -595,7 +594,7 @@ def list_drs_dwca_in_bucket(**kwargs):
     return list_objects_in_bucket(kwargs["bucket"], "dwca-imports/", r"^.*/(dr[0-9]+)\.zip$", sub_dr_folder="")
 
 
-def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_timestamp: datetime = None) -> dict[str, datetime]:
+def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_timestamp: datetime = None, timezone: tzinfo = None) -> dict[str, datetime]:
     s3 = boto3.client("s3")
     paginator = s3.get_paginator('list_objects_v2')
     iterator = paginator.paginate(Bucket=bucket, Prefix="dwca-imports/")
@@ -616,10 +615,11 @@ def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_time
                 continue
 
             timestamp: datetime = object["LastModified"]
-            local_timestamp = timestamp.astimezone(ZoneInfo("Australia/Sydney"))
+            if timezone is not None:
+                timestamp = timestamp.astimezone(timezone)
 
-            if after_timestamp is None or local_timestamp >= after_timestamp:
-                dr_timestamps[dr_uid] = local_timestamp.isoformat()
+            if after_timestamp is None or timestamp >= after_timestamp:
+                dr_timestamps[dr_uid] = timestamp.isoformat()
 
     return dr_timestamps
 
