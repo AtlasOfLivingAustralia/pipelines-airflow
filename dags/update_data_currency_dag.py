@@ -4,8 +4,7 @@ import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
 from ala.ala_helper import get_default_args, PersistentRegistryUpdater
-from ala import ala_config
-import boto3
+from ala import ala_config, ala_helper
 from zoneinfo import ZoneInfo
 
 def validate_response_payload(response: requests.Response) -> dict:
@@ -112,30 +111,8 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         if solr_reference_date:
             reference_timestamp = datetime.fromisoformat(solr_reference_date).replace(tzinfo=ZoneInfo(timezone))
 
-        log.info(f"Getting all dwca-import files from s3://{s3_bucket}/{s3_folder}")
-        s3 = boto3.client("s3")
-        paginator = s3.get_paginator('list_objects_v2')
-        iterator = paginator.paginate(Bucket=s3_bucket, Prefix=s3_folder)
-
-        updates = {}
-        for page in iterator:
-            for object in page.get("Contents", []):
-                key = object["Key"]
-                _, dr_uid, filename = key.split("/", 2)
-
-                # Only keep used file, no backups
-                if filename != f"{dr_uid}.zip": 
-                    continue
-
-                # Apply uid filter if required
-                if filter_uid_list and dr_uid not in filter_uid_list:
-                    continue
-
-                timestamp: datetime = object["LastModified"]
-                local_timestamp = timestamp.astimezone(ZoneInfo(timezone))
-
-                if reference_timestamp is None or local_timestamp >= reference_timestamp:
-                    updates[dr_uid] = local_timestamp.isoformat()
+        # log.info(f"Getting all dwca-import files from s3://{s3_bucket}/{s3_folder}")
+        updates = ala_helper.get_drs_dwca_timestamps(s3_bucket, filter_uid_list, reference_timestamp)
 
         info_message = f"There are {len(updates)} data resources to update"
         if filter_uid_list:

@@ -6,6 +6,7 @@ import re
 import time
 import zipfile
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from enum import StrEnum
 
 import boto3
@@ -592,6 +593,35 @@ def list_drs_dwca_in_bucket(**kwargs):
         that match the pattern 'dr[0-9]+.zip'.
     """
     return list_objects_in_bucket(kwargs["bucket"], "dwca-imports/", r"^.*/(dr[0-9]+)\.zip$", sub_dr_folder="")
+
+
+def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_timestamp: datetime = None) -> dict[str, datetime]:
+    s3 = boto3.client("s3")
+    paginator = s3.get_paginator('list_objects_v2')
+    iterator = paginator.paginate(Bucket=bucket, Prefix="dwca-imports/")
+
+    dr_timestamps = {}
+    for page in iterator:
+        for object in page.get("Contents", []):
+            key = object["Key"]
+
+            _, dr_uid, filename = key.split("/", 2)
+
+            # Only keep used file, no backups
+            if filename != f"{dr_uid}.zip":
+                continue
+
+            # Filter dr uid if required
+            if only_include_drs and dr_uid not in only_include_drs:
+                continue
+
+            timestamp: datetime = object["LastModified"]
+            local_timestamp = timestamp.astimezone(ZoneInfo("Australia/Sydney"))
+
+            if after_timestamp is None or local_timestamp >= after_timestamp:
+                dr_timestamps[dr_uid] = local_timestamp.isoformat()
+
+    return dr_timestamps
 
 
 def filter_drs_with_verbatim(dwca_drs, **kwargs):
