@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
-from ala.ala_helper import get_default_args, PersistentRegistryUpdater
+from ala.ala_helper import get_default_args, update_registry_metadata
 from ala import ala_config, ala_helper
 from zoneinfo import ZoneInfo
 
@@ -65,7 +65,7 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
 
         collections = [collection for collection in payload.get("collections", []) if collection.startswith("biocache-")]
         if not collections:
-            AirflowException(f"No collections found in solr")
+            AirflowException("No collections found in solr")
 
         oldest_collection = sorted(collections)[0] # Sorted by date, oldest first (sorted ascending order)
         log.info(f"Using oldest collection available as reference date: {oldest_collection}")
@@ -125,12 +125,10 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
 
     @task
     def update_collectory_data_currency(updates: dict) -> None:
-        pru = PersistentRegistryUpdater() 
-
         collectory_errors = []
         for dr_uid, value in updates.items():
             try:
-                pru.update_registry_metadata(dr_uid, {collectory_value: value})
+                update_registry_metadata(dr_uid, {collectory_value: value})
                 log.info(f"Updated '{collectory_value}' for {dr_uid}: {value}")
             except Exception as e:
                 log.error(f"Error updating {collectory_value} for {dr_uid}: {e}")

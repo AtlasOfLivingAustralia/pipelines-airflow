@@ -1105,7 +1105,7 @@ def get_metadata_as_json(resource):
         return {"error": str(e)}
 
 
-def update_registry_metadata(uid: str, metadata: dict[str, str], auth_header: dict[str, str] = None):
+def update_registry_metadata(uid: str, metadata: dict[str, str]):
     """
     Updates metadata for a dataset in the registry (Collectory) using the API key.
 
@@ -1123,20 +1123,15 @@ def update_registry_metadata(uid: str, metadata: dict[str, str], auth_header: di
     else:
         raise ValueError(f"Not a valid dataset or data provider uid: {uid}")
 
+    # Bind auth header to an attribute of this function for future calls
+    header_attr = "auth_header"
+    if not hasattr(update_registry_metadata, header_attr):
+        setattr(update_registry_metadata, header_attr, get_auth_header(ala_config.REGISTRY_USE_JWT))
+
     return json_parse(
         ala_config.COLLECTORY_SERVER,
         resource_path,
-        headers=auth_header or get_auth_header(ala_config.REGISTRY_USE_JWT),
+        headers=getattr(update_registry_metadata, header_attr),
         method="POST",
         params=metadata,
     )
-
-class PersistentRegistryUpdater:
-    def __init__(self):
-        self._auth_header = None
-
-    def update_registry_metadata(self, uid: str, metadata: dict[str, str]):
-        if self._auth_header is None:
-            self._auth_header = get_auth_header(ala_config.REGISTRY_USE_JWT)
-
-        update_registry_metadata(uid, metadata, self._auth_header)
