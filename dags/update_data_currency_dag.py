@@ -1,9 +1,9 @@
 import logging as log
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
-from ala.ala_helper import get_default_args, update_registry_metadata
+from ala.ala_helper import get_default_args, http_request_with_retry, update_registry_metadata
 from ala import ala_config
 
 def validate_response_payload(response: requests.Response) -> dict:
@@ -45,34 +45,37 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         "User-Agent": "dataCurrencyDAG"
     }
     request_timeout = 60
+    facet_request_timeout = 180
 
     @task
     def get_solr_reference_date(force_update: bool) -> str | None:
         if force_update:
             log.info("Force update selected, skipping last solr collection date check")
             return None
-        
+
         url = f"{base_url}/admin/collections"
         params = {
             "action": "LISTALIASES"
         }
 
         log.info(f"Getting solr date from {url}")
-        response = requests.get(url, headers=request_headers, params=params, timeout=request_timeout)
+        response = http_request_with_retry("GET", url, headers=request_headers, params=params, timeout=request_timeout)
         payload = validate_response_payload(response)
 
         collection_name = payload["aliases"][solr_alias]
-        collection_timestamp = datetime.fromisoformat(collection_name.split("-", 1)[-1])
+        collection_timestamp = datetime.strptime(
+            collection_name.split("-", 1)[-1], "%Y-%m-%d-%H-%M"
+        ).replace(tzinfo=timezone.utc)
         log.info(f"Got solr collection date: {collection_timestamp}")
 
         days_before_collection = ala_config.CURRENCY_UPDATE_DAYS_PRIOR
         collection_timestamp -= timedelta(days=days_before_collection)
         log.info(f"Using solr collection date rolled back by {days_before_collection} day(s) as update reference point")
 
-        return collection_timestamp.isoformat()
+        return collection_timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     @task(multiple_outputs=False, show_return_value_in_logs=False)
-    def get_solr_load_dates(datasetIDs: str, solr_reference_date: str | None) -> dict[str, str]:
+    def get_solr_load_dates(datasetIDs: str, solr_reference_date: str | None) -> dict[str, str | None]:
 
         def sanitise_input() -> list[str]:
             if not isinstance(datasetIDs, str): # Airflow passes empty string as None
@@ -115,16 +118,29 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
             }
         }
 
+        if filter_uid_list:
+            params["filter"] = "dataResourceUid:(" + " OR ".join(filter_uid_list) + ")"
+        elif solr_reference_date:
+            params["filter"] = f"lastLoadDate:[{solr_reference_date} TO *]"
+
         log.info(f"Querying solr at {url}")
-        response = requests.post(url, headers=request_headers, json=params, timeout=request_timeout)
+        response = http_request_with_retry(
+            "POST", url, headers=request_headers, json=params, timeout=facet_request_timeout
+        )
         payload = validate_response_payload(response)
 
-        payload = payload["facets"][solr_bucket_name] # Overwrite initial payload with just the returned bucket
-        log.info(f"Found {payload['numBuckets']} data resources in solr with facet '{solr_facet}'")
+        facets = payload["facets"]
+        bucket_payload = facets.get(solr_bucket_name)
+        buckets = bucket_payload["buckets"] if bucket_payload else []
+        num_buckets = bucket_payload["numBuckets"] if bucket_payload else 0
+        log.info(f"Found {num_buckets} data resources in solr with facet '{solr_facet}'")
+
+        seen_in_solr = {bucket["val"] for bucket in buckets}
+        ref_dt = datetime.fromisoformat(solr_reference_date.replace("Z", "+00:00")) if solr_reference_date else None
 
         # Get required updates from payload
-        updates = {}
-        for bucket in payload["buckets"]:
+        updates: dict[str, str | None] = {}
+        for bucket in buckets:
             dr_uid = bucket["val"]
 
             if filter_uid_list and (dr_uid not in filter_uid_list):
@@ -132,15 +148,15 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
 
             value = bucket.get(solr_facet, "")
             if (
-                not value # Keep empty values to report errors later
-                or not solr_reference_date # Keep all values if no ref date
-                or datetime.fromisoformat(value) > datetime.fromisoformat(solr_reference_date) # Keep valid values
+                not value  # Keep empty values to report errors later
+                or ref_dt is None  # Keep all values if no ref date
+                or datetime.fromisoformat(value.replace("Z", "+00:00")) > ref_dt  # Keep valid values
             ):
                 updates[dr_uid] = value
 
-        # Put None in place of updates that aren't in solr to report errors later
+        # Put None in place of requested DRs that aren't in solr to report errors later
         for dr_uid in filter_uid_list:
-            if dr_uid not in updates:
+            if dr_uid not in seen_in_solr:
                 updates[dr_uid] = None
 
         info_message = f"There are {len(updates)} data resources to update"
@@ -186,6 +202,16 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         log.info(f"Failed to update {len(solr_errors)} data resource(s) as dr doesn't exist in solr{_item_str(solr_errors)}")
         log.info(f"Failed to update {len(value_errors)} data resource(s) with no solr value{_item_str(value_errors)}")
         log.info(f"Failed to update {len(collectory_errors)} data resource(s) due to collectory issue{_item_str(collectory_errors)}")
+
+        if collectory_errors or solr_errors:
+            error_parts = []
+            if solr_errors:
+                error_parts.append(f"{len(solr_errors)} missing in solr ({', '.join(solr_errors)})")
+            if collectory_errors:
+                error_parts.append(
+                    f"{len(collectory_errors)} collectory update error(s) ({', '.join(collectory_errors)})"
+                )
+            raise AirflowException(f"Failed to update '{collectory_value}': " + "; ".join(error_parts))
 
     solr_ref_date = get_solr_reference_date(force_update)
     updates = get_solr_load_dates(datasetIDs, solr_ref_date)
