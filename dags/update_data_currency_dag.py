@@ -135,15 +135,12 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
                 collectory_errors.append(dr_uid)
 
         # Log update activity
-        def _item_str(item_list: list[str]) -> str:
-            return '' if not item_list else (": " + ", ".join(item_list))
-
         success_amount = len(updates) - len(collectory_errors)
         if success_amount:
             log.info(f"Successfully updated '{collectory_value}' for {success_amount} data resource(s) in collectory")
         
         if collectory_errors:
-            log.info(f"Failed to update {len(collectory_errors)} data resource(s) due to collectory issue{_item_str(collectory_errors)}")
+            log.info(f"Failed to update {len(collectory_errors)} data resource(s) due to collectory issue: " + ", ".join(collectory_errors))
 
         if not success_amount and len(updates):
             raise AirflowException("All tasks failed to update due to some collectory error")
