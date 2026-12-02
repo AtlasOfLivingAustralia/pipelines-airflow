@@ -1,3 +1,4 @@
+import inspect
 import sys
 import os
 import unittest
@@ -250,3 +251,117 @@ class TestSolrReplicaSync:
         status = ucli.switch_collection_alias()
         assert status == ucli.ResultStatus.PASS
         assert mock_json_parse.call_count == 2
+
+    # 13. Default timeout is 7200s (2 hours) on wait_for_replicas_active and add_additional_replicas
+    @patch("time.time")
+    @patch("time.sleep")
+    @patch("create_solr_collection_cli.fetch_data")
+    def test_wait_for_replicas_active_default_timeout_7200(self, mock_fetch, mock_sleep, mock_time):
+        assert inspect.signature(ccli.wait_for_replicas_active).parameters["timeout_seconds"].default == 7200
+        assert inspect.signature(ccli.add_additional_replicas).parameters["timeout_seconds"].default == 7200
+
+        mock_fetch.return_value = {"cluster": {"live_nodes": [], "collections": {}}}
+        mock_time.side_effect = [0, 7199, 7200]
+
+        with pytest.raises(TimeoutError, match="Timed out after 7200s"):
+            ccli.wait_for_replicas_active(self.collection, self.solr_url, expected_rf=2, poll_interval=1)
+
+    @patch("create_solr_collection_cli.wait_for_replicas_active")
+    @patch("create_solr_collection_cli.fetch_data")
+    @patch("create_solr_collection_cli.get_live_nodes")
+    def test_add_additional_replicas_default_timeout_7200(self, mock_get_nodes, mock_fetch, mock_wait):
+        mock_get_nodes.return_value = ["node1", "node2"]
+        ccli.add_additional_replicas(self.collection, self.solr_url, rf=2, wait=True)
+        mock_wait.assert_called_once_with(
+            collection=self.collection,
+            solr_url=self.solr_url,
+            expected_rf=2,
+            timeout_seconds=7200,
+            poll_interval=15,
+        )
+
+    # 14. CLI main() uses 7200s default timeout and respects --timeout override
+    @patch("create_solr_collection_cli.add_additional_replicas")
+    def test_cli_main_default_and_override_timeout_add_additional_replicas(self, mock_add_additional):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "create_solr_collection_cli.py",
+                "-s",
+                self.solr_url,
+                "-r",
+                "2",
+                "-a",
+                "add_additional_replicas",
+                self.collection,
+            ],
+        ):
+            ccli.main()
+        mock_add_additional.assert_called_once_with(
+            self.collection, self.solr_url, 2, wait=True, timeout_seconds=7200
+        )
+
+        mock_add_additional.reset_mock()
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "create_solr_collection_cli.py",
+                "-s",
+                self.solr_url,
+                "-r",
+                "2",
+                "-a",
+                "add_additional_replicas",
+                "--timeout",
+                "3600",
+                self.collection,
+            ],
+        ):
+            ccli.main()
+        mock_add_additional.assert_called_once_with(
+            self.collection, self.solr_url, 2, wait=True, timeout_seconds=3600
+        )
+
+    # 15. CLI main() wait_for_replicas_active uses 7200s default and respects --timeout override
+    @patch("create_solr_collection_cli.wait_for_replicas_active")
+    def test_cli_main_default_and_override_timeout_wait_for_replicas_active(self, mock_wait):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "create_solr_collection_cli.py",
+                "-s",
+                self.solr_url,
+                "-a",
+                "wait_for_replicas_active",
+                self.collection,
+            ],
+        ):
+            ccli.main()
+        mock_wait.assert_called_once_with(
+            self.collection, self.solr_url, expected_rf=None, timeout_seconds=7200
+        )
+
+        mock_wait.reset_mock()
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "create_solr_collection_cli.py",
+                "-s",
+                self.solr_url,
+                "-r",
+                "2",
+                "-a",
+                "wait_for_replicas_active",
+                "--timeout",
+                "9000",
+                self.collection,
+            ],
+        ):
+            ccli.main()
+        mock_wait.assert_called_once_with(
+            self.collection, self.solr_url, expected_rf=2, timeout_seconds=9000
+        )

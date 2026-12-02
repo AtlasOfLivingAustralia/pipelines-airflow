@@ -40,7 +40,7 @@ def add_initial_replicas(collection, solr_url):
         print(f'Solr replica is added successfully using URL:{url}')
 
 
-def wait_for_replicas_active(collection, solr_url, expected_rf=None, timeout_seconds=1800, poll_interval=15):
+def wait_for_replicas_active(collection, solr_url, expected_rf=None, timeout_seconds=7200, poll_interval=15):
     """Wait until all shards and replicas for collection are active and on live nodes.
 
     Verifies:
@@ -128,7 +128,7 @@ def wait_for_replicas_active(collection, solr_url, expected_rf=None, timeout_sec
         time.sleep(poll_interval)
 
 
-def add_additional_replicas(collection, solr_url, rf=1, wait=True, timeout_seconds=1800, poll_interval=15):
+def add_additional_replicas(collection, solr_url, rf=1, wait=True, timeout_seconds=7200, poll_interval=15):
     nodes = get_live_nodes(solr_url)
     for i in range(1, len(nodes) + 1):
         for j in range(1, rf):
@@ -160,7 +160,7 @@ def main():
     parser.add_argument('-v', '--verbose', help='Verbose logging', action='store_true', default=False)
     parser.add_argument('--wait', dest='wait', action='store_true', default=True, help='Wait for replicas to become active')
     parser.add_argument('--no-wait', dest='wait', action='store_false', help='Do not wait for replicas to become active')
-    parser.add_argument('--timeout', help='Timeout in seconds when waiting for replicas (default 1800)', type=int, default=1800)
+    parser.add_argument('--timeout', help='Timeout in seconds when waiting for replicas (default 7200)', type=int, default=7200)
     parser.add_argument('collection', type=str, help='Solr collection name')
 
     args = parser.parse_args()
