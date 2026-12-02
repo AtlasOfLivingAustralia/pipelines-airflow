@@ -601,10 +601,13 @@ def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_time
 
     dr_timestamps = {}
     for page in iterator:
-        for object in page.get("Contents", []):
-            key = object["Key"]
+        for obj in page.get("Contents", []):
+            key_components = obj["Key"].split("/")
 
-            _, dr_uid, filename = key.split("/", 2)
+            if len(key_components) != 3: # prefix, dr_uid, filename
+                continue
+
+            _, dr_uid, filename = key_components
 
             # Only keep used file, no backups
             if filename != f"{dr_uid}.zip":
@@ -614,7 +617,7 @@ def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_time
             if only_include_drs and dr_uid not in only_include_drs:
                 continue
 
-            timestamp: datetime = object["LastModified"]
+            timestamp: datetime = obj["LastModified"]
             if timezone is not None:
                 timestamp = timestamp.astimezone(timezone)
 
@@ -1105,13 +1108,14 @@ def get_metadata_as_json(resource):
         return {"error": str(e)}
 
 
-def update_registry_metadata(uid: str, metadata: dict[str, str]):
+def update_registry_metadata(uid: str, metadata: dict[str, str], auth_header: dict = None):
     """
     Updates metadata for a dataset in the registry (Collectory) using the API key.
 
     Args:
         uid (str): The unique identifier of the dataset.
         metadata (dict): The metadata to update.
+        auth_header (dict): A pre-generated auth header, one will be generated if not provided.
 
     Returns:
         bytes: The raw response body from the Collectory update request.
@@ -1123,15 +1127,29 @@ def update_registry_metadata(uid: str, metadata: dict[str, str]):
     else:
         raise ValueError(f"Not a valid dataset or data provider uid: {uid}")
 
-    # Bind auth header to an attribute of this function for future calls
-    header_attr = "auth_header"
-    if not hasattr(update_registry_metadata, header_attr):
-        setattr(update_registry_metadata, header_attr, get_auth_header(ala_config.REGISTRY_USE_JWT))
-
     return json_parse(
         ala_config.COLLECTORY_SERVER,
         resource_path,
-        headers=getattr(update_registry_metadata, header_attr),
+        headers=auth_header or get_auth_header(ala_config.REGISTRY_USE_JWT),
         method="POST",
         params=metadata,
     )
+
+def persistent_update_registry_metadata(uid: str, metadata: dict[str, str]):
+    """
+        Updates metadata for a dataset in the registry (Collectory) using the API key.
+        Creates an auth header on first call which persists permantly within same process.
+    
+        Args:
+            uid (str): The unique identifier of the dataset.
+            metadata (dict): The metadata to update.
+    
+        Returns:
+            bytes: The raw response body from the Collectory update request.
+        """
+    # Bind auth header to a function attribute for reuse in future calls within same process
+    header_attr = "auth_header"
+    if not hasattr(persistent_update_registry_metadata, header_attr):
+        setattr(persistent_update_registry_metadata, header_attr, get_auth_header(ala_config.REGISTRY_USE_JWT))
+
+    return update_registry_metadata(uid, metadata, getattr(persistent_update_registry_metadata, header_attr))

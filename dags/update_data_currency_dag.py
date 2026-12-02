@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
-from ala.ala_helper import get_default_args, update_registry_metadata
+from ala.ala_helper import get_default_args, persistent_update_registry_metadata
 from ala import ala_config, ala_helper
 from zoneinfo import ZoneInfo
 
@@ -36,8 +36,8 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
     """
 
     # Data values
+    solr_prefix = f"{ala_config.SOLR_COLLECTION}-"
     s3_bucket = ala_config.S3_BUCKET_DWCA
-    s3_folder = "dwca-imports/"
     collectory_value = "dataCurrency"
     timezone = "Australia/Sydney"
 
@@ -63,14 +63,14 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         response = requests.get(url, headers=request_headers, params=params, timeout=request_timeout)
         payload = validate_response_payload(response)
 
-        collections = [collection for collection in payload.get("collections", []) if collection.startswith("biocache-")]
+        collections = [collection for collection in payload.get("collections", []) if collection.startswith(solr_prefix)]
         if not collections:
             AirflowException("No collections found in solr")
 
         oldest_collection = sorted(collections)[0] # Sorted by date, oldest first (sorted ascending order)
         log.info(f"Using oldest collection available as reference date: {oldest_collection}")
 
-        collection_name = oldest_collection.split("-", 1)[-1] # Remove 'biocache' from start of name
+        collection_name = oldest_collection[len(solr_prefix):] # Remove solr_prefix from start of name
         collection_timestamp = datetime.strptime(collection_name, "%Y-%m-%d-%H-%M")
         log.info(f"Got solr collection date: {collection_timestamp}")
 
@@ -111,7 +111,6 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         if solr_reference_date:
             reference_timestamp = datetime.fromisoformat(solr_reference_date).replace(tzinfo=ZoneInfo(timezone))
 
-        # log.info(f"Getting all dwca-import files from s3://{s3_bucket}/{s3_folder}")
         updates = ala_helper.get_drs_dwca_timestamps(s3_bucket, filter_uid_list, reference_timestamp, ZoneInfo(timezone))
 
         info_message = f"There are {len(updates)} data resources to update"
@@ -128,7 +127,7 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         collectory_errors = []
         for dr_uid, value in updates.items():
             try:
-                update_registry_metadata(dr_uid, {collectory_value: value})
+                persistent_update_registry_metadata(dr_uid, {collectory_value: value})
                 log.info(f"Updated '{collectory_value}' for {dr_uid}: {value}")
             except Exception as e:
                 log.error(f"Error updating {collectory_value} for {dr_uid}: {e}")
