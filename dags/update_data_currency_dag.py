@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
-from ala.ala_helper import get_default_args, persistent_update_registry_metadata
+from ala.ala_helper import get_default_args, update_registry_metadata
 from ala import ala_config, ala_helper
 from zoneinfo import ZoneInfo
 
@@ -127,7 +127,7 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         collectory_errors = []
         for dr_uid, value in updates.items():
             try:
-                persistent_update_registry_metadata(dr_uid, {collectory_value: value})
+                update_registry_metadata(dr_uid, {collectory_value: value})
                 log.info(f"Updated '{collectory_value}' for {dr_uid}: {value}")
             except Exception as e:
                 log.error(f"Error updating {collectory_value} for {dr_uid}: {e}")

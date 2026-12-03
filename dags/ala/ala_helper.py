@@ -1052,10 +1052,13 @@ def get_assertion_records_count():
 
 def get_auth_header(use_jwt):
     if use_jwt:
-        auth = jwt_auth.Authenticator(
-            ala_config.AUTH_TOKEN_URL, ala_config.AUTH_CLIENT_ID, ala_config.AUTH_CLIENT_SECRET, ala_config.AUTH_SCOPE
+        token = jwt_auth.get_token(
+            ala_config.AUTH_TOKEN_URL,
+            ala_config.AUTH_CLIENT_ID,
+            ala_config.AUTH_CLIENT_SECRET,
+            ala_config.AUTH_SCOPE
         )
-        return {"Authorization": f"Bearer {auth.get_token()}"}
+        return {"Authorization": f"Bearer {token}"}
     else:
         return {"Authorization": f"{ala_config.ALA_API_KEY}"}
 
@@ -1108,14 +1111,13 @@ def get_metadata_as_json(resource):
         return {"error": str(e)}
 
 
-def update_registry_metadata(uid: str, metadata: dict[str, str], auth_header: dict = None):
+def update_registry_metadata(uid: str, metadata: dict[str, str]):
     """
-    Updates metadata for a dataset in the registry (Collectory) using the API key.
+    Updates metadata for a dataset in the registry (Collectory) using a JWT Token.
 
     Args:
         uid (str): The unique identifier of the dataset.
         metadata (dict): The metadata to update.
-        auth_header (dict): A pre-generated auth header, one will be generated if not provided.
 
     Returns:
         bytes: The raw response body from the Collectory update request.
@@ -1130,26 +1132,7 @@ def update_registry_metadata(uid: str, metadata: dict[str, str], auth_header: di
     return json_parse(
         ala_config.COLLECTORY_SERVER,
         resource_path,
-        headers=auth_header or get_auth_header(ala_config.REGISTRY_USE_JWT),
+        headers=get_auth_header(ala_config.REGISTRY_USE_JWT),
         method="POST",
         params=metadata,
     )
-
-def persistent_update_registry_metadata(uid: str, metadata: dict[str, str]):
-    """
-        Updates metadata for a dataset in the registry (Collectory) using the API key.
-        Creates an auth header on first call which persists permantly within same process.
-    
-        Args:
-            uid (str): The unique identifier of the dataset.
-            metadata (dict): The metadata to update.
-    
-        Returns:
-            bytes: The raw response body from the Collectory update request.
-        """
-    # Bind auth header to a function attribute for reuse in future calls within same process
-    header_attr = "auth_header"
-    if not hasattr(persistent_update_registry_metadata, header_attr):
-        setattr(persistent_update_registry_metadata, header_attr, get_auth_header(ala_config.REGISTRY_USE_JWT))
-
-    return update_registry_metadata(uid, metadata, getattr(persistent_update_registry_metadata, header_attr))
