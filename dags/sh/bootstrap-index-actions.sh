@@ -1,7 +1,9 @@
 #!/bin/bash
 set -x
 export S3_BUCKET=$1
+export PIPELINES_CONFIG_FILE=${2:-la-pipelines-emr.yaml}
 echo "S3 bucket to use: $S3_BUCKET"
+echo "Pipelines config file to use: $PIPELINES_CONFIG_FILE"
 
 # create directories
 sudo ln -s /mnt /data
@@ -17,7 +19,7 @@ sudo mkdir -p /data/spark-tmp
 
 # config files and JAR
 sudo aws s3 cp s3://$S3_BUCKET/logback.xml  /data/la-pipelines/config
-sudo aws s3 cp s3://$S3_BUCKET/la-pipelines-emr.yaml  /data/la-pipelines/config/la-pipelines-local.yaml
+sudo aws s3 cp "s3://$S3_BUCKET/$PIPELINES_CONFIG_FILE" /data/la-pipelines/config/la-pipelines-local.yaml
 sudo aws s3 cp s3://$S3_BUCKET/la-pipelines.yaml  /data/la-pipelines/config
 sudo aws s3 cp s3://$S3_BUCKET/la-pipelines.jar  /usr/share/la-pipelines/la-pipelines.jar
 
