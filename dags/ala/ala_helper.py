@@ -5,7 +5,7 @@ import os
 import re
 import time
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from enum import StrEnum
 
 import boto3
@@ -594,6 +594,39 @@ def list_drs_dwca_in_bucket(**kwargs):
     return list_objects_in_bucket(kwargs["bucket"], "dwca-imports/", r"^.*/(dr[0-9]+)\.zip$", sub_dr_folder="")
 
 
+def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_timestamp: datetime = None, timezone: tzinfo = None) -> dict[str, datetime]:
+    s3 = boto3.client("s3")
+    paginator = s3.get_paginator('list_objects_v2')
+    iterator = paginator.paginate(Bucket=bucket, Prefix="dwca-imports/")
+
+    dr_timestamps = {}
+    for page in iterator:
+        for obj in page.get("Contents", []):
+            key_components = obj["Key"].split("/")
+
+            if len(key_components) != 3: # prefix, dr_uid, filename
+                continue
+
+            _, dr_uid, filename = key_components
+
+            # Only keep used file, no backups
+            if filename != f"{dr_uid}.zip":
+                continue
+
+            # Filter dr uid if required
+            if only_include_drs and dr_uid not in only_include_drs:
+                continue
+
+            timestamp: datetime = obj["LastModified"]
+            if timezone is not None:
+                timestamp = timestamp.astimezone(timezone)
+
+            if after_timestamp is None or timestamp >= after_timestamp:
+                dr_timestamps[dr_uid] = timestamp.isoformat()
+
+    return dr_timestamps
+
+
 def filter_drs_with_verbatim(dwca_drs, **kwargs):
     session = boto3.Session()
     s3 = session.client("s3")
@@ -1019,10 +1052,13 @@ def get_assertion_records_count():
 
 def get_auth_header(use_jwt):
     if use_jwt:
-        auth = jwt_auth.Authenticator(
-            ala_config.AUTH_TOKEN_URL, ala_config.AUTH_CLIENT_ID, ala_config.AUTH_CLIENT_SECRET, ala_config.AUTH_SCOPE
+        token = jwt_auth.get_token(
+            ala_config.AUTH_TOKEN_URL,
+            ala_config.AUTH_CLIENT_ID,
+            ala_config.AUTH_CLIENT_SECRET,
+            ala_config.AUTH_SCOPE
         )
-        return {"Authorization": f"Bearer {auth.get_token()}"}
+        return {"Authorization": f"Bearer {token}"}
     else:
         return {"Authorization": f"{ala_config.ALA_API_KEY}"}
 
@@ -1075,9 +1111,9 @@ def get_metadata_as_json(resource):
         return {"error": str(e)}
 
 
-def update_registry_metadata(uid, metadata):
+def update_registry_metadata(uid: str, metadata: dict[str, str]):
     """
-    Updates metadata for a dataset in the registry (Collectory) using the API key.
+    Updates metadata for a dataset in the registry (Collectory) using a JWT Token.
 
     Args:
         uid (str): The unique identifier of the dataset.

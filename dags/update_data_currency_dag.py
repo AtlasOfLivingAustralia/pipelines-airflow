@@ -4,7 +4,8 @@ import requests
 from airflow.decorators import dag, task
 from airflow.exceptions import AirflowException
 from ala.ala_helper import get_default_args, update_registry_metadata
-from ala import ala_config
+from ala import ala_config, ala_helper
+from zoneinfo import ZoneInfo
 
 def validate_response_payload(response: requests.Response) -> dict:
     try:
@@ -35,12 +36,13 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
     """
 
     # Data values
-    solr_facet = "lastLoadDate"
+    solr_prefix = f"{ala_config.SOLR_COLLECTION}-"
+    s3_bucket = ala_config.S3_BUCKET_DWCA
     collectory_value = "dataCurrency"
+    timezone = "Australia/Sydney"
 
     # Request properties
     base_url = ala_config.SOLR_URL
-    solr_alias = ala_config.SOLR_COLLECTION
     request_headers = {
         "User-Agent": "dataCurrencyDAG"
     }
@@ -54,15 +56,22 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         
         url = f"{base_url}/admin/collections"
         params = {
-            "action": "LISTALIASES"
+            "action": "LIST"
         }
 
         log.info(f"Getting solr date from {url}")
         response = requests.get(url, headers=request_headers, params=params, timeout=request_timeout)
         payload = validate_response_payload(response)
 
-        collection_name = payload["aliases"][solr_alias]
-        collection_timestamp = datetime.fromisoformat(collection_name.split("-", 1)[-1])
+        collections = [collection for collection in payload.get("collections", []) if collection.startswith(solr_prefix)]
+        if not collections:
+            AirflowException("No collections found in solr")
+
+        oldest_collection = sorted(collections)[0] # Sorted by date, oldest first (sorted ascending order)
+        log.info(f"Using oldest collection available as reference date: {oldest_collection}")
+
+        collection_name = oldest_collection[len(solr_prefix):] # Remove solr_prefix from start of name
+        collection_timestamp = datetime.strptime(collection_name, "%Y-%m-%d-%H-%M")
         log.info(f"Got solr collection date: {collection_timestamp}")
 
         days_before_collection = ala_config.CURRENCY_UPDATE_DAYS_PRIOR
@@ -72,7 +81,7 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
         return collection_timestamp.isoformat()
 
     @task(multiple_outputs=False, show_return_value_in_logs=False)
-    def get_solr_load_dates(datasetIDs: str, solr_reference_date: str | None) -> dict[str, str]:
+    def get_s3_upload_dates(datasetIDs: str, solr_reference_date: str) -> dict[str, str]:
 
         def sanitise_input() -> list[str]:
             if not isinstance(datasetIDs, str): # Airflow passes empty string as None
@@ -98,77 +107,25 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
             return filter_list
 
         filter_uid_list = sanitise_input()
+        reference_timestamp = None
+        if solr_reference_date:
+            reference_timestamp = datetime.fromisoformat(solr_reference_date).replace(tzinfo=ZoneInfo(timezone))
 
-        solr_bucket_name = "distinct_items"
-        url = f"{base_url}/{solr_alias}/select"
-        params = {
-            "query": "*:*",
-            "limit": 0,
-            "facet": {
-                solr_bucket_name: {
-                    "type": "terms",
-                    "field": "dataResourceUid",
-                    "limit": -1,
-                    "numBuckets": True,
-                    "facet": {solr_facet: f"max({solr_facet})"}
-                }
-            }
-        }
-
-        log.info(f"Querying solr at {url}")
-        response = requests.post(url, headers=request_headers, json=params, timeout=request_timeout)
-        payload = validate_response_payload(response)
-
-        payload = payload["facets"][solr_bucket_name] # Overwrite initial payload with just the returned bucket
-        log.info(f"Found {payload['numBuckets']} data resources in solr with facet '{solr_facet}'")
-
-        # Get required updates from payload
-        updates = {}
-        for bucket in payload["buckets"]:
-            dr_uid = bucket["val"]
-
-            if filter_uid_list and (dr_uid not in filter_uid_list):
-                continue
-
-            value = bucket.get(solr_facet, "")
-            if (
-                not value # Keep empty values to report errors later
-                or not solr_reference_date # Keep all values if no ref date
-                or datetime.fromisoformat(value) > datetime.fromisoformat(solr_reference_date) # Keep valid values
-            ):
-                updates[dr_uid] = value
-
-        # Put None in place of updates that aren't in solr to report errors later
-        for dr_uid in filter_uid_list:
-            if dr_uid not in updates:
-                updates[dr_uid] = None
+        updates = ala_helper.get_drs_dwca_timestamps(s3_bucket, filter_uid_list, reference_timestamp, ZoneInfo(timezone))
 
         info_message = f"There are {len(updates)} data resources to update"
         if filter_uid_list:
             info_message += f" after applying data resource filter {filter_uid_list}"
-        if solr_reference_date:
-            info_message += f" with a date after {solr_reference_date}"
+        if reference_timestamp is not None:
+            info_message += f" with a date after {reference_timestamp}"
 
         log.info(info_message)
         return updates
 
     @task
     def update_collectory_data_currency(updates: dict) -> None:
-        solr_errors = []
-        value_errors = []
         collectory_errors = []
-
         for dr_uid, value in updates.items():
-            if value is None: # dr_uid not returned from solr
-                log.error(f"Error updating {dr_uid}, data resource not found in solr")
-                solr_errors.append(dr_uid)
-                continue
-
-            if not value: # Value from solr was empty
-                log.warning(f"Skipping {collectory_value} update for {dr_uid}, solr value is empty")
-                value_errors.append(dr_uid)
-                continue
-
             try:
                 update_registry_metadata(dr_uid, {collectory_value: value})
                 log.info(f"Updated '{collectory_value}' for {dr_uid}: {value}")
@@ -177,18 +134,18 @@ def update_data_currency_values(datasetIDs: str = "", force_update: bool = False
                 collectory_errors.append(dr_uid)
 
         # Log update activity
-        def _item_str(item_list: list[str]) -> str:
-            return '' if not item_list else (": " + ", ".join(item_list))
+        success_amount = len(updates) - len(collectory_errors)
+        if success_amount:
+            log.info(f"Successfully updated '{collectory_value}' for {success_amount} data resource(s) in collectory")
+        
+        if collectory_errors:
+            log.info(f"Failed to update {len(collectory_errors)} data resource(s) due to collectory issue: " + ", ".join(collectory_errors))
 
-        failed = sum(len(errors) for errors in [solr_errors, value_errors, collectory_errors])
-
-        log.info(f"Successfully updated '{collectory_value}' for {len(updates) - failed} data resource(s) in collectory")
-        log.info(f"Failed to update {len(solr_errors)} data resource(s) as dr doesn't exist in solr{_item_str(solr_errors)}")
-        log.info(f"Failed to update {len(value_errors)} data resource(s) with no solr value{_item_str(value_errors)}")
-        log.info(f"Failed to update {len(collectory_errors)} data resource(s) due to collectory issue{_item_str(collectory_errors)}")
+        if not success_amount and len(updates):
+            raise AirflowException("All tasks failed to update due to some collectory error")
 
     solr_ref_date = get_solr_reference_date(force_update)
-    updates = get_solr_load_dates(datasetIDs, solr_ref_date)
+    updates = get_s3_upload_dates(datasetIDs, solr_ref_date)
     update_collectory_data_currency(updates)
 
 update_data_currency_values()
