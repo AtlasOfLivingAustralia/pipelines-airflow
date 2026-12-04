@@ -5,7 +5,7 @@ import os
 import re
 import time
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from enum import StrEnum
 
 import boto3
@@ -14,6 +14,7 @@ from airflow.operators.empty import EmptyOperator
 from airflow.providers.slack.notifications.slack import send_slack_notification
 from airflow.providers.slack.operators.slack import SlackAPIPostOperator
 from ala import ala_config
+from ala.ala_config import strtobool
 from ala import jwt_auth
 from collections import OrderedDict
 
@@ -22,11 +23,6 @@ log: logging.log = logging.getLogger("airflow")
 log.setLevel(logging.INFO)
 
 ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"}
-
-
-def strtobool(val: str) -> bool:
-    """Lightweight, non-deprecated alternative to distutils.util.strtobool."""
-    return str(val).strip().lower() in {"y", "yes", "t", "true", "on", "1"}
 
 
 def http_request_with_retry(
@@ -394,7 +390,7 @@ def get_recent_images_drs(start_date: str, end_date: str = None):
     return {d: c for d, c in drs.items() if d != "no_dataresource"}
 
 
-def s3_cp(step_name, src, dest, action_on_failure="TERMINATE_CLUSTER"):
+def s3_cp(step_name, src, dest, action_on_failure="TERMINATE_CLUSTER", extra_args=None):
     """
     Creates a configuration dictionary for an EMR step that copies files between S3 and HDFS using s3-dist-cp.
 
@@ -403,16 +399,26 @@ def s3_cp(step_name, src, dest, action_on_failure="TERMINATE_CLUSTER"):
         src (str): The source path (S3 or HDFS) to copy files from.
         dest (str): The destination path (S3 or HDFS) to copy files to.
         action_on_failure (str, optional): Action to take if the step fails. Defaults to "TERMINATE_CLUSTER".
+        extra_args (iterable of str, optional): Additional arguments for s3-dist-cp. Hadoop generic options
+            starting with "-D" are placed before "--src=..." (as required by ToolRunner/GenericOptionsParser);
+            all other arguments are placed after "--dest=...".
 
     Returns:
         dict: A dictionary representing the EMR step configuration for s3-dist-cp.
     """
+    generic_opts = []
+    tool_opts = []
+    for arg in extra_args or ():
+        if arg.startswith("-D"):
+            generic_opts.append(arg)
+        else:
+            tool_opts.append(arg)
     return {
         "Name": step_name,
         "ActionOnFailure": action_on_failure,
         "HadoopJarStep": {
             "Jar": "/usr/share/aws/emr/s3-dist-cp/lib/s3-dist-cp.jar",
-            "Args": [f"--src={src}", f"--dest={dest}"],
+            "Args": [*generic_opts, f"--src={src}", f"--dest={dest}", *tool_opts],
         },
     }
 
@@ -592,6 +598,39 @@ def list_drs_dwca_in_bucket(**kwargs):
         that match the pattern 'dr[0-9]+.zip'.
     """
     return list_objects_in_bucket(kwargs["bucket"], "dwca-imports/", r"^.*/(dr[0-9]+)\.zip$", sub_dr_folder="")
+
+
+def get_drs_dwca_timestamps(bucket: str, only_include_drs: list = [], after_timestamp: datetime = None, timezone: tzinfo = None) -> dict[str, datetime]:
+    s3 = boto3.client("s3")
+    paginator = s3.get_paginator('list_objects_v2')
+    iterator = paginator.paginate(Bucket=bucket, Prefix="dwca-imports/")
+
+    dr_timestamps = {}
+    for page in iterator:
+        for obj in page.get("Contents", []):
+            key_components = obj["Key"].split("/")
+
+            if len(key_components) != 3: # prefix, dr_uid, filename
+                continue
+
+            _, dr_uid, filename = key_components
+
+            # Only keep used file, no backups
+            if filename != f"{dr_uid}.zip":
+                continue
+
+            # Filter dr uid if required
+            if only_include_drs and dr_uid not in only_include_drs:
+                continue
+
+            timestamp: datetime = obj["LastModified"]
+            if timezone is not None:
+                timestamp = timestamp.astimezone(timezone)
+
+            if after_timestamp is None or timestamp >= after_timestamp:
+                dr_timestamps[dr_uid] = timestamp.isoformat()
+
+    return dr_timestamps
 
 
 def filter_drs_with_verbatim(dwca_drs, **kwargs):
@@ -1034,10 +1073,13 @@ def get_assertion_records_count():
 
 def get_auth_header(use_jwt):
     if use_jwt:
-        auth = jwt_auth.Authenticator(
-            ala_config.AUTH_TOKEN_URL, ala_config.AUTH_CLIENT_ID, ala_config.AUTH_CLIENT_SECRET, ala_config.AUTH_SCOPE
+        token = jwt_auth.get_token(
+            ala_config.AUTH_TOKEN_URL,
+            ala_config.AUTH_CLIENT_ID,
+            ala_config.AUTH_CLIENT_SECRET,
+            ala_config.AUTH_SCOPE
         )
-        return {"Authorization": f"Bearer {auth.get_token()}"}
+        return {"Authorization": f"Bearer {token}"}
     else:
         return {"Authorization": f"{ala_config.ALA_API_KEY}"}
 
@@ -1090,32 +1132,28 @@ def get_metadata_as_json(resource):
         return {"error": str(e)}
 
 
-def update_registry_metadata(uid, metadata):
+def update_registry_metadata(uid: str, metadata: dict[str, str]):
     """
-    Updates metadata for a dataset in the registry (Collectory) using the API key.
+    Updates metadata for a dataset in the registry (Collectory) using a JWT Token.
 
     Args:
         uid (str): The unique identifier of the dataset.
         metadata (dict): The metadata to update.
 
     Returns:
-        dict: The updated metadata of the dataset, or an error message if not found.
+        bytes: The raw response body from the Collectory update request.
     """
     if uid.startswith("dr"):
         resource_path = f"dataResource/{uid}"
     elif uid.startswith("dp"):
         resource_path = f"dataProvider/{uid}"
     else:
-        raise ValueError("Not a valid dataset or data provider uid: %s", uid)
+        raise ValueError(f"Not a valid dataset or data provider uid: {uid}")
 
-    try:
-        jresponse = json_parse(
-            ala_config.COLLECTORY_SERVER,
-            resource_path,
-            headers=get_auth_header(ala_config.REGISTRY_USE_JWT),
-            method="POST",
-            params=metadata,
-        )
-        return jresponse
-    except Exception as e:
-        print(f"Error fetching metadata for {uid}: {str(e)}")
+    return json_parse(
+        ala_config.COLLECTORY_SERVER,
+        resource_path,
+        headers=get_auth_header(ala_config.REGISTRY_USE_JWT),
+        method="POST",
+        params=metadata,
+    )
